@@ -1,0 +1,150 @@
+# Airflow 3 api-server: UI, public REST API (/api/v2), FAB auth (/auth) and the
+# Execution API (/execution) used by task pods. Replaces the 2.x webserver.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: airflow-api-server
+  namespace: ${namespace}
+  labels:
+    app.kubernetes.io/name: airflow
+    app.kubernetes.io/component: api-server
+    app.kubernetes.io/part-of: bedrock3-airflow
+spec:
+  replicas: ${res.api_server.replicas}
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: airflow
+      app.kubernetes.io/component: api-server
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: airflow
+        app.kubernetes.io/component: api-server
+        app.kubernetes.io/part-of: bedrock3-airflow
+        azure.workload.identity/use: "true"
+      annotations:
+        checksum/config: "${config_checksum}"
+    spec:
+      serviceAccountName: airflow-platform
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 50000
+        runAsGroup: 0
+        fsGroup: 0
+        seccompProfile: { type: RuntimeDefault }
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/component: api-server
+      containers:
+        - name: api-server
+          image: ${image}
+          args: ["api-server", "--port", "8080", "--proxy-headers", "--workers", "4"]
+          ports:
+            - { name: http, containerPort: 8080 }
+          envFrom:
+            - configMapRef: { name: airflow-env }
+          env:
+            - name: AIRFLOW__DATABASE__SQL_ALCHEMY_CONN
+              valueFrom: { secretKeyRef: { name: airflow-platform-secrets, key: sql_alchemy_conn } }
+            - name: AIRFLOW__CORE__FERNET_KEY
+              valueFrom: { secretKeyRef: { name: airflow-platform-secrets, key: fernet_key } }
+            - name: AIRFLOW__API_AUTH__JWT_SECRET
+              valueFrom: { secretKeyRef: { name: airflow-platform-secrets, key: jwt_secret } }
+            - name: AIRFLOW__API__SECRET_KEY
+              valueFrom: { secretKeyRef: { name: airflow-platform-secrets, key: api_secret_key } }
+            - name: AIRFLOW_OAUTH_CLIENT_SECRET
+              valueFrom: { secretKeyRef: { name: airflow-platform-secrets, key: oauth_client_secret } }
+          startupProbe:
+            httpGet: { path: /api/v2/monitor/health, port: http }
+            periodSeconds: 10
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: { path: /api/v2/monitor/health, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /api/v2/monitor/health, port: http }
+            periodSeconds: 30
+            failureThreshold: 5
+          resources:
+            requests: { cpu: "${res.api_server.cpu_request}", memory: "${res.api_server.memory_request}" }
+            limits: { memory: "${res.api_server.memory_limit}" }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            - { name: logs, mountPath: /opt/airflow/logs }
+            - { name: platform-files, mountPath: /opt/airflow/platform, readOnly: true }
+            - { name: platform-secrets, mountPath: /mnt/secrets, readOnly: true }
+      volumes:
+        - { name: tmp, emptyDir: {} }
+        - { name: logs, emptyDir: {} }
+        - name: platform-files
+          configMap: { name: airflow-files }
+        - name: platform-secrets
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes: { secretProviderClass: airflow-platform-secrets }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: airflow-api-server
+  namespace: ${namespace}
+  labels:
+    app.kubernetes.io/name: airflow
+    app.kubernetes.io/component: api-server
+    app.kubernetes.io/part-of: bedrock3-airflow
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: airflow
+    app.kubernetes.io/component: api-server
+  ports:
+    - { name: http, port: 8080, targetPort: http }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: airflow-api-server
+  namespace: ${namespace}
+  labels:
+    app.kubernetes.io/part-of: bedrock3-airflow
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: api-server
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: airflow-api-server
+  namespace: ${namespace}
+  labels:
+    app.kubernetes.io/part-of: bedrock3-airflow
+spec:
+  ingressClassName: ${ingress.class_name}
+  tls:
+    - hosts: ["${ingress.hostname}"]
+      secretName: ${ingress.tls_secret_name}
+  rules:
+    - host: ${ingress.hostname}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: airflow-api-server
+                port: { name: http }

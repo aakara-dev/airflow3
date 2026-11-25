@@ -1,0 +1,30 @@
+# Non-secret Airflow configuration as environment variables (envFrom).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: airflow-env
+  namespace: ${namespace}
+  labels:
+    app.kubernetes.io/part-of: bedrock3-airflow
+data: ${jsonencode(airflow_env)}
+---
+# Files mounted at /opt/airflow/platform: webserver_config.py (Entra login and
+# group->role mapping), tenants.json (tenant metadata), smtp.json, krb5.conf.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: airflow-files
+  namespace: ${namespace}
+  labels:
+    app.kubernetes.io/part-of: bedrock3-airflow
+data: ${jsonencode(files)}
+---
+# One KubernetesExecutor pod template per tenant, mounted into the scheduler.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: airflow-pod-templates
+  namespace: ${namespace}
+  labels:
+    app.kubernetes.io/part-of: bedrock3-airflow
+data: ${jsonencode(pod_templates)}

@@ -1,0 +1,2 @@
+# Synced with the DAGs; keeps helper folders out of the parser.
+common/

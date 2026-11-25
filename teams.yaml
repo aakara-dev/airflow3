@@ -1,0 +1,44 @@
+# Bedrock3 tenant registry: the single source of truth for the platform.
+#
+# Every key below drives Terraform (infra/locals.tf) and, through it, the Entra
+# groups, storage prefixes, identities, Key Vaults, Airflow teams, DAG bundles,
+# executors, dag-processors and triggerers. Validate locally with:
+#   uv run --with check-jsonschema check-jsonschema --schemafile teams.schema.json teams.yaml
+#
+# Naming
+#   team    ^[a-z][a-z0-9]{1,14}$  (no underscores: "{team}_{env}" must split cleanly)
+#   env     one of dev | uat | intg | prod
+#   tenant  "{team}_{env}" -- the Airflow team name, DAG bundle name, storage
+#           prefix and the mandatory prefix of every dag_id / conn_id / variable / pool.
+#
+# Stages
+#   nonprod (branch develop) hosts every env except prod.
+#   prod    (branch main)    hosts only prod.
+#   A team with only nonprod envs gets nothing in the prod stage, and vice versa.
+#
+# Adding an env (e.g. lion -> uat) is purely additive: a new storage prefix,
+# managed identity, Airflow team + bundle, executor, dag-processor, triggerer
+# and RBAC role. Removing one is destructive: run `terraform plan` and read it.
+
+platform:
+  # Members of Bedrock3-{Stage}-Admins (Airflow Admin role) in addition to the
+  # deploy service principal and whoever runs Terraform. Entra mail addresses.
+  admins: []
+
+teams:
+  mvis:
+    # Owners AND members of Bedrock3-{Stage}-mvis. Looked up by mail, so guest
+    # accounts (e.g. gmail) must already be invited into the tenant.
+    owners: ["abc@email.com", "abc2@gmail.com"]
+    envs: ["dev", "uat", "intg"]
+    # GitLab project that holds this team's DAGs. Its CI gets a federated
+    # managed identity limited to this team's prefixes (develop -> nonprod, main -> prod).
+    repo: "data-teams/mvis-dags"
+    notifications:
+      ms_teams_webhook_kv_secret: "mvis-teams-webhook" # optional; secret name in the team Key Vault
+      email_recipients: ["mvis-alerts@company.com"]    # optional
+
+  lion:
+    owners: ["aaa@email.com"]
+    envs: ["dev"] # adding "uat" later auto-provisions prefixes, roles and identities
+    repo: "data-teams/lion-dags"

@@ -1,0 +1,89 @@
+# Reference pipeline for a team DAG repository (copy into e.g. data-teams/lion-dags).
+#
+# Branch -> stage -> env
+#   develop -> nonprod -> dev (auto), uat / intg (manual)
+#   main    -> prod    -> prod (manual, protected environment)
+#
+# Azure auth: GitLab OIDC id_token exchanged for the team CI managed identity
+# (Terraform output team_ci.<team>.azure_client_id). That identity can write only
+# dags/{team}_{env}/ and team-config/{team}_{env}/ (Azure ABAC); it has no access
+# to Airflow itself or to other teams. No secrets are stored in CI.
+#
+# Project CI/CD variables (per GitLab environment scope nonprod/* and prod/*):
+#   AZURE_CLIENT_ID, AZURE_TENANT_ID, DAGS_ACCOUNT    (non-secret, from terraform output team_ci)
+#   PLATFORM_IMAGE  e.g. <acr>.azurecr.io/bedrock3-airflow:3.4.0-<rev>@sha256:<digest>
+
+variables:
+  TEAM: lion
+  AZ_IMAGE: mcr.microsoft.com/azure-cli:2.93.0@sha256:cf40cc2f8895161698cfb16aec989c60250e66c105b57752b30a20d87d515963
+
+stages: [validate, test, deploy]
+
+.envs: &envs
+  parallel:
+    matrix:
+      - ENV: [dev, uat]   # list only the envs this team has in teams.yaml
+
+prefix-check:
+  stage: validate
+  image: $PLATFORM_IMAGE
+  <<: *envs
+  script:
+    - python scripts/validate_prefixes.py --tenant "${TEAM}_${ENV}" --dags dags --config "config/${ENV}"
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == "develop" || $CI_COMMIT_BRANCH == "main"
+
+import-check:
+  stage: test
+  image: $PLATFORM_IMAGE   # same Airflow, providers and cluster policies as the platform
+  <<: *envs
+  script:
+    - python scripts/import_check.py --tenant "${TEAM}_${ENV}" --dags dags
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == "develop" || $CI_COMMIT_BRANCH == "main"
+
+.deploy:
+  stage: deploy
+  image: $AZ_IMAGE
+  id_tokens:
+    AZURE_ID_TOKEN:
+      aud: api://AzureADTokenExchange
+  variables:
+    TENANT: "${TEAM}_${ENV}"
+  script:
+    - az login --service-principal --username "$AZURE_CLIENT_ID" --tenant "$AZURE_TENANT_ID"
+        --federated-token "$AZURE_ID_TOKEN" --allow-no-subscriptions --output none
+    # DAGs: mirror dags/ into the tenant prefix; the dag-processor refreshes every 60 s.
+    - az storage blob sync --auth-mode login --account-name "$DAGS_ACCOUNT"
+        --container dags --source dags --destination "${TENANT}" --delete-destination true
+    # Declarative Variables/Connections: applied by the platform config-sync job (5 min).
+    - az storage blob upload-batch --auth-mode login --account-name "$DAGS_ACCOUNT"
+        --destination team-config --destination-path "${TENANT}" --source "config/${ENV}"
+        --pattern "*.yaml" --overwrite
+  needs: [prefix-check, import-check]
+  resource_group: deploy-$ENV
+
+deploy:dev:
+  extends: .deploy
+  variables: { ENV: dev }
+  environment: { name: nonprod/dev }
+  rules:
+    - if: $CI_COMMIT_BRANCH == "develop"
+
+deploy:uat:
+  extends: .deploy
+  variables: { ENV: uat }
+  environment: { name: nonprod/uat }
+  rules:
+    - if: $CI_COMMIT_BRANCH == "develop"
+      when: manual
+
+deploy:prod:
+  extends: .deploy
+  variables: { ENV: prod }
+  environment: { name: prod/prod }
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+      when: manual

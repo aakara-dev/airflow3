@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bedrock3.internal/teams.schema.json",
+  "title": "Bedrock3 teams registry",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["teams"],
+  "properties": {
+    "platform": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "admins": {
+          "type": "array",
+          "items": { "type": "string", "format": "email" },
+          "uniqueItems": true
+        }
+      }
+    },
+    "teams": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "pattern": "^[a-z][a-z0-9]{1,14}$" },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["owners", "envs", "repo"],
+        "properties": {
+          "owners": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": { "type": "string", "format": "email" }
+          },
+          "envs": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": { "enum": ["dev", "uat", "intg", "prod"] }
+          },
+          "repo": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+$",
+            "description": "GitLab project path (group/subgroup/project)"
+          },
+          "notifications": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "ms_teams_webhook_kv_secret": {
+                "type": "string",
+                "pattern": "^[0-9A-Za-z-]{1,127}$"
+              },
+              "email_recipients": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": { "type": "string", "format": "email" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

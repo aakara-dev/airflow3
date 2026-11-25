@@ -1,0 +1,12 @@
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.ruff.lint.isort]
+known-third-party = ["airflow", "enterprise_utils"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

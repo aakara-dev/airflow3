@@ -1,0 +1,58 @@
+"""FAB auth manager configuration for Bedrock3 Airflow (rendered by Terraform).
+
+Login is Entra ID OIDC only. The id_token "groups" claim (object IDs of the
+Bedrock3 groups assigned to the enterprise app) is mapped to FAB roles:
+
+    Bedrock3-{Stage}-Admins -> Admin
+    Bedrock3-{Stage}-{team} -> {team}_{env}_user for each env of that team
+
+{tenant}_user roles are created by enterprise_utils.rbac_sync with no global
+DAG permissions; per-DAG access is granted by the cluster policy through
+dag.access_control, which the dag-processor syncs into FAB.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+
+from flask_appbuilder.const import AUTH_OAUTH
+
+TENANT_ID = "${tenant_id}"
+
+AUTH_TYPE = AUTH_OAUTH
+AUTH_USER_REGISTRATION = True
+# Users with no mapped group land in Public, which has no permissions.
+AUTH_USER_REGISTRATION_ROLE = "Public"
+# Group membership changes in Entra take effect at the next login.
+AUTH_ROLES_SYNC_AT_LOGIN = True
+AUTH_ROLES_MAPPING: dict[str, list[str]] = json.loads(r'''${roles_mapping}''')
+# FAB reads role keys from the "roles" claim by default; use Entra groups instead.
+AUTH_OAUTH_ROLE_KEYS = {"azure": "groups"}
+
+PERMANENT_SESSION_LIFETIME = 8 * 60 * 60
+SESSION_COOKIE_SECURE = True
+SESSION_COOKIE_SAMESITE = "Lax"
+WTF_CSRF_ENABLED = True
+
+OAUTH_PROVIDERS = [
+    {
+        "name": "azure",
+        "icon": "fa-windows",
+        "token_key": "access_token",
+        "remote_app": {
+            "client_id": os.environ["AIRFLOW_OAUTH_CLIENT_ID"],
+            "client_secret": os.environ["AIRFLOW_OAUTH_CLIENT_SECRET"],
+            "api_base_url": f"https://login.microsoftonline.com/{TENANT_ID}/oauth2/v2.0/",
+            "access_token_url": f"https://login.microsoftonline.com/{TENANT_ID}/oauth2/v2.0/token",
+            "authorize_url": f"https://login.microsoftonline.com/{TENANT_ID}/oauth2/v2.0/authorize",
+            "server_metadata_url": f"https://login.microsoftonline.com/{TENANT_ID}/v2.0/.well-known/openid-configuration",
+            "request_token_url": None,
+            "client_kwargs": {
+                "scope": "openid email profile",
+                # Validate the id_token signature against Entra's JWKS.
+                "verify_signature": True,
+            },
+        },
+    }
+]

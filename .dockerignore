@@ -1,0 +1,8 @@
+**
+!docker/requirements.txt
+!docker/constraints-3.4.0-python3.12.txt
+!plugins/pyproject.toml
+!plugins/airflow_local_settings.py
+!plugins/enterprise_utils/**
+!plugins/tests/**
+**/__pycache__

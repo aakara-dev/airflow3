@@ -1,0 +1,76 @@
+# Runs on every image or tenant-set change (the name embeds a hash, so a new Job
+# replaces the old one). Order matters:
+#   1. schema migrations (core + FAB)
+#   2. Airflow teams + default team pools from the bundle config
+#   3. FAB roles "{tenant}_user" with no global DAG/Variable/Connection/Pool access
+#   4. consistency check of the multi-team setup
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ${migrate_job_name}
+  namespace: ${namespace}
+  labels:
+    app.kubernetes.io/name: airflow
+    app.kubernetes.io/component: migrate
+    app.kubernetes.io/part-of: bedrock3-airflow
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 1200
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: airflow
+        app.kubernetes.io/component: migrate
+        app.kubernetes.io/part-of: bedrock3-airflow
+        azure.workload.identity/use: "true"
+    spec:
+      restartPolicy: Never
+      serviceAccountName: airflow-platform
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 50000
+        runAsGroup: 0
+        fsGroup: 0
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: migrate
+          image: ${image}
+          command: ["/bin/bash", "-ceu"]
+          args:
+            - |
+              airflow db migrate
+              airflow fab-db migrate
+              airflow sync-perm
+              airflow teams sync
+              python -m enterprise_utils.rbac_sync
+              airflow teams verify
+          envFrom:
+            - configMapRef: { name: airflow-env }
+          env:
+            - name: AIRFLOW__DATABASE__SQL_ALCHEMY_CONN
+              valueFrom: { secretKeyRef: { name: airflow-platform-secrets, key: sql_alchemy_conn } }
+            - name: AIRFLOW__CORE__FERNET_KEY
+              valueFrom: { secretKeyRef: { name: airflow-platform-secrets, key: fernet_key } }
+          resources:
+            requests: { cpu: "250m", memory: "512Mi" }
+            limits: { memory: "1Gi" }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            - { name: logs, mountPath: /opt/airflow/logs }
+            - { name: platform-files, mountPath: /opt/airflow/platform, readOnly: true }
+            # Mounting the CSI volume is what syncs airflow-platform-secrets.
+            - { name: platform-secrets, mountPath: /mnt/secrets, readOnly: true }
+      volumes:
+        - { name: tmp, emptyDir: {} }
+        - { name: logs, emptyDir: {} }
+        - name: platform-files
+          configMap: { name: airflow-files }
+        - name: platform-secrets
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes: { secretProviderClass: airflow-platform-secrets }

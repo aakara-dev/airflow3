@@ -1,0 +1,59 @@
+# Default deny all ingress in the namespace; tenants can't reach each other.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: ${namespace}
+  labels:
+    app.kubernetes.io/part-of: bedrock3-airflow
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress"]
+---
+# api-server: UI/REST from the ingress controller; Execution API from Airflow
+# pods in this namespace (task pods, dag-processors, triggerers, scheduler).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-api-server
+  namespace: ${namespace}
+  labels:
+    app.kubernetes.io/part-of: bedrock3-airflow
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: api-server
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ${ingress.controller_namespace}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/part-of: bedrock3-airflow
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+# Live task logs: only the api-server may call the log server in Airflow pods.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-log-server-from-api
+  namespace: ${namespace}
+  labels:
+    app.kubernetes.io/part-of: bedrock3-airflow
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/part-of: bedrock3-airflow
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: api-server
+      ports:
+        - protocol: TCP
+          port: 8793

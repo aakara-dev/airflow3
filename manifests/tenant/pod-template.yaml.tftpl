@@ -1,0 +1,71 @@
+# KubernetesExecutor pod template for tenant "${tenant}". The scheduler uses it
+# for every task of this Airflow team; airflow_local_settings.pod_mutation_hook
+# re-asserts the service account so executor_config cannot swap identities.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: placeholder
+  namespace: ${namespace}
+  labels:
+    app.kubernetes.io/name: airflow
+    app.kubernetes.io/component: worker
+    app.kubernetes.io/part-of: bedrock3-airflow
+    bedrock3/tenant: "${tenant}"
+%{ if workload_identity ~}
+    azure.workload.identity/use: "true"
+%{ endif ~}
+spec:
+  serviceAccountName: ${service_account}
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 50000
+    runAsGroup: 0
+    fsGroup: 0
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: base
+      image: ${image}
+      imagePullPolicy: IfNotPresent
+      envFrom:
+        - configMapRef:
+            name: airflow-env
+      env:
+        - name: BEDROCK3_TENANT
+          value: "${tenant}"
+      ports:
+        - name: log-server
+          containerPort: 8793
+      resources:
+        requests:
+          cpu: "${worker.cpu_request}"
+          memory: "${worker.memory_request}"
+        limits:
+          memory: "${worker.memory_limit}"
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: logs
+          mountPath: /opt/airflow/logs
+        - name: bundles
+          mountPath: /opt/airflow/bundles
+        - name: platform-files
+          mountPath: /opt/airflow/platform
+          readOnly: true
+  volumes:
+    - name: tmp
+      emptyDir: {}
+    - name: logs
+      emptyDir: {}
+    - name: bundles
+      emptyDir: {}
+    - name: platform-files
+      configMap:
+        name: airflow-files

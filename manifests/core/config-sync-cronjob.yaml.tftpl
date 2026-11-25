@@ -1,0 +1,70 @@
+# Applies each tenant's declarative variables.yaml / connections.yaml (uploaded
+# by the team CI to team-config/{tenant}/) into the metadata DB with
+# team_name={tenant}. The tenant comes from the storage path, never from the
+# payload, and every key must carry the "{tenant}_" prefix. Secret values are
+# resolved from the team's own Key Vault at sync time.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: airflow-config-sync
+  namespace: ${namespace}
+  labels:
+    app.kubernetes.io/name: airflow
+    app.kubernetes.io/component: config-sync
+    app.kubernetes.io/part-of: bedrock3-airflow
+spec:
+  schedule: "${config_sync_schedule}"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: airflow
+            app.kubernetes.io/component: config-sync
+            app.kubernetes.io/part-of: bedrock3-airflow
+            azure.workload.identity/use: "true"
+        spec:
+          restartPolicy: Never
+          serviceAccountName: airflow-platform
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 50000
+            runAsGroup: 0
+            fsGroup: 0
+            seccompProfile: { type: RuntimeDefault }
+          containers:
+            - name: config-sync
+              image: ${image}
+              command: ["python", "-m", "enterprise_utils.config_sync"]
+              envFrom:
+                - configMapRef: { name: airflow-env }
+              env:
+                - name: AIRFLOW__DATABASE__SQL_ALCHEMY_CONN
+                  valueFrom: { secretKeyRef: { name: airflow-platform-secrets, key: sql_alchemy_conn } }
+                - name: AIRFLOW__CORE__FERNET_KEY
+                  valueFrom: { secretKeyRef: { name: airflow-platform-secrets, key: fernet_key } }
+              resources:
+                requests: { cpu: "100m", memory: "256Mi" }
+                limits: { memory: "512Mi" }
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: ["ALL"] }
+              volumeMounts:
+                - { name: tmp, mountPath: /tmp }
+                - { name: platform-files, mountPath: /opt/airflow/platform, readOnly: true }
+                - { name: platform-secrets, mountPath: /mnt/secrets, readOnly: true }
+          volumes:
+            - { name: tmp, emptyDir: {} }
+            - name: platform-files
+              configMap: { name: airflow-files }
+            - name: platform-secrets
+              csi:
+                driver: secrets-store.csi.k8s.io
+                readOnly: true
+                volumeAttributes: { secretProviderClass: airflow-platform-secrets }

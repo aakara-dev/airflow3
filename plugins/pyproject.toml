@@ -1,0 +1,33 @@
+[project]
+name = "bedrock3-enterprise-utils"
+version = "1.0.0"
+description = "Shared Bedrock3 Airflow utilities: tenancy, Azure and Kerberos helpers, notifiers, platform jobs."
+requires-python = ">=3.12"
+# Runtime dependencies come from the Airflow image (docker/requirements.txt,
+# pinned by the Airflow constraints file); the package is installed --no-deps.
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest==8.4.2"]
+
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["enterprise_utils*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S"]
+ignore = ["S101"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S", "E501"]

@@ -1,0 +1,136 @@
+# Bedrock3 platform pipeline (infra + Airflow image + raw manifests).
+#
+#   develop -> stage nonprod      main -> stage prod
+#   lint/test on every MR; image build + plan on stage branches; apply is MANUAL
+#   and applies exactly the reviewed plan file.
+#
+# Runner: a self-hosted runner INSIDE the VNet (storage, Key Vault and Postgres
+# have public access disabled; Terraform writes blobs, secrets and DB roles).
+#
+# Azure auth: GitLab OIDC id_token -> AKS deployment service principal
+# (federated credential on that app registration). No client secrets in CI.
+# CI/CD variables (environment-scoped nonprod / prod, non-secret):
+#   ARM_CLIENT_ID, ARM_TENANT_ID, ARM_SUBSCRIPTION_ID, ACR_NAME
+#   TOOLS_IMAGE  pinned image with terraform 1.17.2, az 2.93.0 and kubelogin
+
+variables:
+  PY_IMAGE: python:3.12-slim@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b
+  TF_IMAGE: hashicorp/terraform:1.17.2@sha256:6e9c1e647c31a960dc9b59e13272f9111d90010c10b717f77ffb324767660475
+  DOCKER_IMAGE: docker:29.9.3-cli@sha256:5a7af0dcb0e46c803efe9b45371dd21cb500e5b4453250394ac6f06d49b6e6f1
+  DIND_IMAGE: docker:29.9.3-dind@sha256:7bf70dcb85c822e3fa6f2d332143e474b99147b9d7b39102b0cfe8b04a7dd61b
+  AIRFLOW_VERSION: "3.4.0"
+
+stages: [lint, test, build, plan, apply]
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == "develop"
+      variables: { STAGE: nonprod }
+    - if: $CI_COMMIT_BRANCH == "main"
+      variables: { STAGE: prod }
+
+.stage_branch: &stage_branch
+  - if: $CI_COMMIT_BRANCH == "develop" || $CI_COMMIT_BRANCH == "main"
+
+# --- lint (fail fast) ------------------------------------------------------------
+
+teams-schema:
+  stage: lint
+  image: $PY_IMAGE
+  script:
+    - pip install --no-cache-dir check-jsonschema==0.39.0
+    - check-jsonschema --schemafile teams.schema.json teams.yaml
+
+terraform-lint:
+  stage: lint
+  image: { name: $TF_IMAGE, entrypoint: [""] }
+  script:
+    - terraform fmt -check -recursive infra
+    - terraform -chdir=infra init -backend=false -input=false
+    - terraform -chdir=infra validate
+    # Renders every manifest with sample tenants and asserts the multi-tenant wiring.
+    - terraform -chdir=infra/modules/airflow_render init -input=false
+    - terraform -chdir=infra/modules/airflow_render test
+
+python-lint:
+  stage: lint
+  image: $PY_IMAGE
+  script:
+    - pip install --no-cache-dir ruff==0.16.3
+    - ruff check plugins examples/team-repo-cicd
+    - ruff format --check plugins
+
+# --- test: policy/library suite inside the real image -------------------------------
+
+image-test:
+  stage: test
+  image: $DOCKER_IMAGE
+  services: [{ name: $DIND_IMAGE, alias: docker }]
+  script:
+    - docker build -f docker/Dockerfile --target test .
+
+# --- build & push (stage branches) -----------------------------------------------------
+
+image-build:
+  stage: build
+  image: $TOOLS_IMAGE
+  services: [{ name: $DIND_IMAGE, alias: docker }]
+  id_tokens:
+    AZURE_ID_TOKEN: { aud: api://AzureADTokenExchange }
+  rules: *stage_branch
+  script:
+    - az login --service-principal -u "$ARM_CLIENT_ID" --tenant "$ARM_TENANT_ID" --federated-token "$AZURE_ID_TOKEN" --output none
+    - az acr login --name "$ACR_NAME"
+    - REF="${ACR_NAME}.azurecr.io/bedrock3-airflow:${AIRFLOW_VERSION}-${CI_COMMIT_SHORT_SHA}"
+    - docker build -f docker/Dockerfile -t "$REF" .
+    - docker push "$REF"
+    - DIGEST=$(docker inspect --format '{{index .RepoDigests 0}}' "$REF" | cut -d@ -f2)
+    - echo "TF_VAR_airflow_image=${REF}@${DIGEST}" > image.env
+  artifacts:
+    reports: { dotenv: image.env }
+
+# --- plan / apply ------------------------------------------------------------------------
+
+.terraform:
+  image: $TOOLS_IMAGE
+  id_tokens:
+    AZURE_ID_TOKEN: { aud: api://AzureADTokenExchange }
+  variables:
+    ARM_USE_OIDC: "true"
+    TF_VAR_kubelogin_mode: workloadidentity
+    TF_IN_AUTOMATION: "true"
+  before_script:
+    - export ARM_OIDC_TOKEN="$AZURE_ID_TOKEN"
+    # kubelogin workloadidentity reads the federated token from a file.
+    - echo "$AZURE_ID_TOKEN" > "$CI_PROJECT_DIR/.azure-token" && export AZURE_FEDERATED_TOKEN_FILE="$CI_PROJECT_DIR/.azure-token"
+    - export AZURE_CLIENT_ID="$ARM_CLIENT_ID" AZURE_TENANT_ID="$ARM_TENANT_ID"
+    - terraform -chdir=infra init -input=false -backend-config="backend/${STAGE}.hcl"
+  after_script:
+    - rm -f "$CI_PROJECT_DIR/.azure-token"
+
+plan:
+  extends: .terraform
+  stage: plan
+  rules: *stage_branch
+  needs: [image-build, image-test, terraform-lint, teams-schema]
+  script:
+    - terraform -chdir=infra plan -input=false -var-file="stages/${STAGE}.tfvars" -out=tfplan
+    - terraform -chdir=infra show -no-color tfplan > plan.txt
+    # Surface destructive changes first; reviewers must read these before applying.
+    - terraform -chdir=infra show -json tfplan | jq -r '.resource_changes[] | select(.change.actions | index("delete")) | "DESTROY/REPLACE: \(.address)"' | tee destructive.txt
+  artifacts:
+    paths: [infra/tfplan, plan.txt, destructive.txt]
+    expire_in: 7 days
+
+apply:
+  extends: .terraform
+  stage: apply
+  rules:
+    - if: $CI_COMMIT_BRANCH == "develop" || $CI_COMMIT_BRANCH == "main"
+      when: manual
+  needs: [plan, image-build]
+  environment: { name: $STAGE }
+  resource_group: terraform-$STAGE
+  script:
+    - terraform -chdir=infra apply -input=false tfplan

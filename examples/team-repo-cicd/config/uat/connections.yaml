@@ -1,9 +1,10 @@
-# Passwords are never stored here: password_kv_secret names a secret in the
-# team Key Vault (kvb3...lion...), which the team group manages.
+# Applied to tenant lion_uat by the team pipeline (job apply-config) through the
+# team's Airflow API user. Passwords are never stored here: ${NAME} is replaced
+# by the masked, protected GitLab CI variable NAME at deploy time.
 lion_uat_oracle_dwh:
   conn_type: oracle
   host: dwh-uat.corp.example
   port: 1521
   login: etl_lion
-  password_kv_secret: oracle-dwh-uat-password
+  password: ${ORACLE_DWH_PASSWORD}
   extra: {"service_name": "DWH"}

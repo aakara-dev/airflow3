@@ -1,0 +1,7 @@
+{
+  "default": "workernodepool1",
+  "pools": {
+    "workernodepool1": {"tolerations": []},
+    "workernodepool2": {"tolerations": [{"key": "workload", "operator": "Equal", "value": "big", "effect": "NoSchedule"}]}
+  }
+}

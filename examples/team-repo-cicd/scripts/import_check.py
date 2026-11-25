@@ -31,7 +31,8 @@ def main(argv: list[str] | None = None) -> int:
             "AIRFLOW__CORE__MULTI_TEAM": "True",
             "AIRFLOW__CORE__LOAD_EXAMPLES": "False",
             "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN": f"sqlite:///{home}/ci.db",
-            "AIRFLOW__CORE__EXECUTOR": f"LocalExecutor;{args.tenant}=LocalExecutor",
+            # Same executors the platform gives every tenant, so a task's executor= is checked.
+            "AIRFLOW__CORE__EXECUTOR": f"KubernetesExecutor;{args.tenant}=KubernetesExecutor,CeleryExecutor",
             "AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST": json.dumps(
                 [
                     {

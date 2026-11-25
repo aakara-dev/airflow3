@@ -40,7 +40,7 @@ variable "teams" {
 }
 
 variable "container_ids" {
-  description = "Container resource IDs keyed dags | team_config | logs | scratch."
+  description = "Container resource IDs keyed dags | logs | scratch."
   type        = map(string)
 }
 

@@ -1,4 +1,4 @@
-"""Short-lived Kerberos tickets from keytabs stored in the team Key Vault."""
+"""Short-lived Kerberos tickets from keytabs stored in a tenant connection (base64 password)."""
 
 from __future__ import annotations
 
@@ -10,20 +10,21 @@ import tempfile
 from collections.abc import Iterator
 
 from enterprise_utils import tenancy
-from enterprise_utils.azure.keyvault import get_team_secret
+from enterprise_utils.secrets import get_conn_secret
 
 
 @contextlib.contextmanager
-def kerberos_ticket(principal: str, keytab_kv_secret: str, tenant: str | None = None) -> Iterator[str]:
+def kerberos_ticket(principal: str, keytab_conn_id: str, tenant: str | None = None) -> Iterator[str]:
     """kinit as ``principal`` for the duration of the block; yields the KRB5CCNAME value.
 
     The keytab is written 0600 into a private temp dir and removed (with the
     ticket cache) on exit, so nothing outlives the task.
     """
     tenant = tenant or tenancy.current_tenant().name
-    encoded = get_team_secret(tenant, keytab_kv_secret)
+    tenancy.require_owned(keytab_conn_id, tenant, "conn_id")
+    encoded = get_conn_secret(keytab_conn_id)
     if not encoded:
-        raise LookupError(f"keytab secret {keytab_kv_secret!r} not found in the team vault of {tenant!r}")
+        raise LookupError(f"keytab connection {keytab_conn_id!r} not found or has no password")
 
     previous = os.environ.get("KRB5CCNAME")
     with tempfile.TemporaryDirectory(prefix="krb-") as workdir:

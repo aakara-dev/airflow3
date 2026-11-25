@@ -1,7 +1,7 @@
 # Bedrock3 tenant registry: the single source of truth for the platform.
 #
 # Every key below drives Terraform (infra/locals.tf) and, through it, the Entra
-# groups, storage prefixes, identities, Key Vaults, Airflow teams, DAG bundles,
+# groups, storage prefixes, identities, API users, Airflow teams, DAG bundles,
 # executors, dag-processors and triggerers. Validate locally with:
 #   uv run --with check-jsonschema check-jsonschema --schemafile teams.schema.json teams.yaml
 #
@@ -16,9 +16,12 @@
 #   prod    (branch main)    hosts only prod.
 #   A team with only nonprod envs gets nothing in the prod stage, and vice versa.
 #
+# Per team and stage: one Entra group, one runtime managed identity shared by the
+# team's envs, one CI identity and one Airflow API user "{team}_api".
+#
 # Adding an env (e.g. lion -> uat) is purely additive: a new storage prefix,
-# managed identity, Airflow team + bundle, executor, dag-processor, triggerer
-# and RBAC role. Removing one is destructive: run `terraform plan` and read it.
+# federated credential, Airflow team + bundle, executors, dag-processor,
+# triggerer and RBAC role. Removing one is destructive: run `terraform plan`.
 
 platform:
   # Members of Bedrock3-{Stage}-Admins (Airflow Admin role) in addition to the
@@ -32,10 +35,11 @@ teams:
     owners: ["abc@email.com", "abc2@gmail.com"]
     envs: ["dev", "uat", "intg"]
     # GitLab project that holds this team's DAGs. Its CI gets a federated
-    # managed identity limited to this team's prefixes (develop -> nonprod, main -> prod).
+    # managed identity limited to this team's DAG prefixes (develop -> nonprod,
+    # main -> prod) that may also read the team's API password.
     repo: "data-teams/mvis-dags"
     notifications:
-      ms_teams_webhook_kv_secret: "mvis-teams-webhook" # optional; secret name in the team Key Vault
+      ms_teams_webhook: true # optional; URL = password of connection {tenant}_ms_teams_webhook
       email_recipients: ["mvis-alerts@company.com"]    # optional
 
   lion:

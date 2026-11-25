@@ -47,9 +47,9 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "ms_teams_webhook_kv_secret": {
-                "type": "string",
-                "pattern": "^[0-9A-Za-z-]{1,127}$"
+              "ms_teams_webhook": {
+                "type": "boolean",
+                "description": "Post failures to the URL stored in connection {tenant}_ms_teams_webhook (password)"
               },
               "email_recipients": {
                 "type": "array",

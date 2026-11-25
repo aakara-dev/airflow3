@@ -1,6 +1,8 @@
 # KubernetesExecutor pod template for tenant "${tenant}". The scheduler uses it
 # for every task of this Airflow team; airflow_local_settings.pod_mutation_hook
-# re-asserts the service account so executor_config cannot swap identities.
+# re-asserts the service account so executor_config cannot swap identities, and
+# keeps the pod on a worker node pool (default ${node_pool}; tasks may pick another
+# worker pool with enterprise_utils.nodepools.k8s).
 apiVersion: v1
 kind: Pod
 metadata:
@@ -16,6 +18,11 @@ metadata:
 %{ endif ~}
 spec:
   serviceAccountName: ${service_account}
+  nodeSelector:
+    kubernetes.azure.com/agentpool: "${node_pool}"
+%{ if length(tolerations) > 0 ~}
+  tolerations: ${jsonencode(tolerations)}
+%{ endif ~}
   automountServiceAccountToken: false
   restartPolicy: Never
   securityContext:

@@ -13,15 +13,15 @@ KEYTAB = b"\x05\x02fake-keytab"
 
 
 @pytest.fixture
-def team_secret(monkeypatch):
+def conn_secret(monkeypatch):
     from enterprise_utils.hadoop import kerberos
 
-    store = {("lion_dev", "etl-keytab"): base64.b64encode(KEYTAB).decode(), ("lion_dev", "edge-key"): "KEY"}
-    monkeypatch.setattr(kerberos, "get_team_secret", lambda t, n: store.get((t, n)))
+    store = {"lion_dev_etl_keytab": base64.b64encode(KEYTAB).decode(), "lion_dev_edge_key": "KEY"}
+    monkeypatch.setattr(kerberos, "get_conn_secret", store.get)
     return store
 
 
-def test_kerberos_ticket_runs_kinit_with_private_keytab_and_cleans_up(monkeypatch, team_secret):
+def test_kerberos_ticket_runs_kinit_with_private_keytab_and_cleans_up(monkeypatch, conn_secret):
     from enterprise_utils.hadoop import kerberos
 
     runs = []
@@ -36,7 +36,7 @@ def test_kerberos_ticket_runs_kinit_with_private_keytab_and_cleans_up(monkeypatc
 
     monkeypatch.setattr(kerberos.subprocess, "run", fake_run)
     monkeypatch.delenv("KRB5CCNAME", raising=False)
-    with kerberos.kerberos_ticket("etl@CORP.EXAMPLE", "etl-keytab", tenant="lion_dev") as ccache:
+    with kerberos.kerberos_ticket("etl@CORP.EXAMPLE", "lion_dev_etl_keytab", tenant="lion_dev") as ccache:
         assert os.environ["KRB5CCNAME"] == ccache
         keytab_path = runs[0][0][2]
         assert os.path.exists(keytab_path)
@@ -46,12 +46,23 @@ def test_kerberos_ticket_runs_kinit_with_private_keytab_and_cleans_up(monkeypatc
     assert "KRB5CCNAME" not in os.environ
 
 
-def test_kerberos_ticket_fails_clearly_when_keytab_missing(team_secret):
+def test_kerberos_ticket_fails_clearly_when_keytab_missing(conn_secret):
     from enterprise_utils.hadoop import kerberos
 
     with (
-        pytest.raises(LookupError, match="no-such"),
-        kerberos.kerberos_ticket("p@R", "no-such", tenant="lion_dev"),
+        pytest.raises(LookupError, match="lion_dev_no_such"),
+        kerberos.kerberos_ticket("p@R", "lion_dev_no_such", tenant="lion_dev"),
+    ):
+        pass
+
+
+def test_kerberos_ticket_refuses_another_tenants_connection(conn_secret):
+    from enterprise_utils import tenancy
+    from enterprise_utils.hadoop import kerberos
+
+    with (
+        pytest.raises(tenancy.TenancyViolation, match="mvis_dev"),
+        kerberos.kerberos_ticket("p@R", "mvis_dev_keytab", tenant="lion_dev"),
     ):
         pass
 
@@ -83,7 +94,7 @@ def test_jvm_options_enable_kerberos_from_ticket_cache(monkeypatch):
     assert "-Djava.security.krb5.conf=/opt/airflow/platform/krb5.conf" in opts
 
 
-def test_ssh_client_uses_gssapi_when_no_key(monkeypatch, team_secret):
+def test_ssh_client_uses_gssapi_when_no_key(monkeypatch, conn_secret):
     from enterprise_utils.hadoop import ssh
 
     connects = []
@@ -102,7 +113,7 @@ def test_ssh_client_uses_gssapi_when_no_key(monkeypatch, team_secret):
     assert connects[0]["hostname"] == "edge01.corp" and connects[0]["username"] == "etl"
 
 
-def test_ssh_client_loads_private_key_from_team_vault(monkeypatch, team_secret):
+def test_ssh_client_loads_private_key_from_connection(monkeypatch, conn_secret):
     from enterprise_utils.hadoop import ssh
 
     connects = []
@@ -115,6 +126,6 @@ def test_ssh_client_loads_private_key_from_team_vault(monkeypatch, team_secret):
 
     monkeypatch.setattr(ssh.paramiko, "SSHClient", FakeClient)
     monkeypatch.setattr(ssh, "_load_private_key", lambda text: ("PKEY", text))
-    monkeypatch.setattr(ssh, "get_team_secret", lambda t, n: team_secret.get((t, n)))
-    ssh.edge_node_client("edge01.corp", "etl", tenant="lion_dev", private_key_kv_secret="edge-key")
+    monkeypatch.setattr(ssh, "get_conn_secret", conn_secret.get)
+    ssh.edge_node_client("edge01.corp", "etl", tenant="lion_dev", private_key_conn_id="lion_dev_edge_key")
     assert connects[0]["pkey"] == ("PKEY", "KEY") and connects[0]["gss_auth"] is False

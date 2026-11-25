@@ -1,8 +1,9 @@
 """Microsoft Teams notifier: Adaptive Card through a Teams Workflows/incoming webhook.
 
-The webhook URL is a secret, so it lives in the team Key Vault under the name
-given by ``notifications.ms_teams_webhook_kv_secret`` and is read with the
-tenant identity at send time.
+Enabled per team with ``notifications.ms_teams_webhook: true`` in teams.yaml.
+The webhook URL is a secret, so it lives in the password of the tenant's
+connection ``{tenant}_ms_teams_webhook`` (created by the team through its API
+user) and is read through the team-scoped Execution API at send time.
 """
 
 from __future__ import annotations
@@ -16,6 +17,10 @@ from airflow.sdk import BaseNotifier
 from enterprise_utils import notifiers, tenancy
 
 log = logging.getLogger(__name__)
+
+
+def webhook_conn_id(tenant: str) -> str:
+    return f"{tenant}_ms_teams_webhook"
 
 
 def _post(url: str, payload: dict[str, Any]) -> None:
@@ -68,13 +73,13 @@ class MsTeamsNotifier(BaseNotifier):
 
     def notify(self, context: dict[str, Any]) -> None:
         tenant = tenancy.get_tenant(self.tenant) if self.tenant else tenancy.current_tenant()
-        secret_name = (tenant.notifications or {}).get("ms_teams_webhook_kv_secret")
-        if not secret_name:
+        if not (tenant.notifications or {}).get("ms_teams_webhook"):
             log.info("tenant %s has no Teams webhook configured; skipping", tenant.name)
             return
-        url = notifiers.get_team_secret(tenant.name, secret_name)
+        conn_id = webhook_conn_id(tenant.name)
+        url = notifiers.get_conn_secret(conn_id)
         if not url:
-            log.warning("tenant %s: secret %s not found in team vault; skipping", tenant.name, secret_name)
+            log.warning("tenant %s: connection %s has no webhook URL; skipping", tenant.name, conn_id)
             return
         s = notifiers.summarize(context)
         title = self.title or f"Airflow failure: {s['dag_id']}"

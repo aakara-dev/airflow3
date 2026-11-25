@@ -1,4 +1,4 @@
 {
-  "lion_dev": {"team": "lion", "env": "dev", "team_vault_uri": "https://kvb3nlion01.vault.azure.net/", "notifications": {"ms_teams_webhook_kv_secret": null, "email_recipients": []}},
-  "mvis_dev": {"team": "mvis", "env": "dev", "team_vault_uri": "https://kvb3nmvis01.vault.azure.net/", "notifications": {"ms_teams_webhook_kv_secret": "mvis-teams-webhook", "email_recipients": ["mvis-alerts@company.com"]}}
+  "lion_dev": {"team": "lion", "env": "dev", "notifications": {"ms_teams_webhook": false, "email_recipients": []}},
+  "mvis_dev": {"team": "mvis", "env": "dev", "notifications": {"ms_teams_webhook": true, "email_recipients": ["mvis-alerts@company.com"]}}
 }

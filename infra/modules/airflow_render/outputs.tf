@@ -32,3 +32,8 @@ output "roles_mapping" {
   description = "Entra group object ID -> FAB roles."
   value       = local.roles_mapping
 }
+
+output "pod_templates" {
+  description = "KubernetesExecutor pod templates keyed file name."
+  value       = local.pod_templates
+}

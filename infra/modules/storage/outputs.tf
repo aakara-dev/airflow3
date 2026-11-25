@@ -14,11 +14,11 @@ output "blob_endpoints" {
 }
 
 output "container_ids" {
-  description = "Container resource IDs (role-assignment scopes) keyed dags | team_config | logs | scratch."
+  description = "Container resource IDs (role-assignment scopes) keyed dags | logs | scratch."
   value       = { for k, c in azurerm_storage_container.this : k => c.id }
 }
 
 output "container_names" {
-  description = "Container names keyed dags | team_config | logs | scratch."
+  description = "Container names keyed dags | logs | scratch."
   value       = { for k, c in azurerm_storage_container.this : k => c.name }
 }

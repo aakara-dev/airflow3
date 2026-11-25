@@ -33,13 +33,23 @@ variable "platform_identity_client_id" {
   type        = string
 }
 
+variable "celery_identity_client_id" {
+  description = "Client ID of the shared Celery worker identity (reads all DAG prefixes, writes all logs)."
+  type        = string
+}
+
 variable "platform_key_vault_name" {
   description = "Name of the platform Key Vault read by the CSI driver."
   type        = string
 }
 
 variable "platform_secret_names" {
-  description = "Platform Key Vault secret names keyed sql_alchemy_conn | oauth_client_secret | fernet_key | jwt_secret | api_secret_key."
+  description = "Platform Key Vault secret names keyed sql_alchemy_conn | oauth_client_secret | fernet_key | jwt_secret | api_secret_key | redis_password | celery_broker_url | celery_result_url. Synced into the Kubernetes Secret airflow-platform-secrets."
+  type        = map(string)
+}
+
+variable "api_password_secret_names" {
+  description = "Platform Key Vault secret name of each team's API user password, keyed by team. CSI-mounted as files only (never synced into a Kubernetes Secret)."
   type        = map(string)
 }
 
@@ -50,10 +60,9 @@ variable "tenants" {
     env                = string
     k8s_name           = string
     identity_client_id = string
-    team_vault_uri     = string
     notifications = object({
-      ms_teams_webhook_kv_secret = optional(string)
-      email_recipients           = list(string)
+      ms_teams_webhook = optional(bool, false)
+      email_recipients = list(string)
     })
   }))
 }
@@ -61,12 +70,11 @@ variable "tenants" {
 variable "storage" {
   description = "Blob endpoints and container names."
   type = object({
-    dags_blob_endpoint    = string
-    logs_blob_endpoint    = string
-    dags_container        = string
-    team_config_container = string
-    logs_container        = string
-    scratch_container     = string
+    dags_blob_endpoint = string
+    logs_blob_endpoint = string
+    dags_container     = string
+    logs_container     = string
+    scratch_container  = string
   })
 }
 
@@ -107,8 +115,31 @@ variable "component_resources" {
   }))
 }
 
-variable "config_sync_schedule" {
-  description = "Cron schedule of the team config-sync job."
+variable "secrets_revision" {
+  description = "Opaque value that changes when a secret consumed by the migrate Job changes (e.g. API password versions); it re-runs the Job."
   type        = string
-  default     = "*/5 * * * *"
+  default     = ""
+}
+
+variable "worker_node_pools" {
+  description = "AKS node pools tasks may run on, keyed by agentpool name; the first in sort order is the default."
+  type = map(object({
+    celery_replicas = optional(number, 0)
+    tolerations = optional(list(object({
+      key      = string
+      operator = optional(string, "Equal")
+      value    = optional(string)
+      effect   = optional(string)
+    })), [])
+  }))
+}
+
+variable "core_node_pool" {
+  description = "AKS node pool for the Airflow core components and Redis."
+  type        = string
+}
+
+variable "redis_image" {
+  description = "Redis image pinned by digest."
+  type        = string
 }

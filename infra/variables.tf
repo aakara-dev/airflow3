@@ -18,12 +18,12 @@ variable "location" {
 }
 
 variable "resource_group_name" {
-  description = "Existing resource group that receives the new stage resources (storage, identities, team vaults)."
+  description = "Existing resource group that receives the new stage resources (storage, identities)."
   type        = string
 }
 
 variable "name_suffix" {
-  description = "Short globally-unique suffix for storage account and Key Vault names (1-4 lowercase alphanumerics)."
+  description = "Short globally-unique suffix for storage account names (1-4 lowercase alphanumerics)."
   type        = string
   validation {
     condition     = can(regex("^[a-z0-9]{1,4}$", var.name_suffix))
@@ -64,11 +64,11 @@ variable "private_endpoint_subnet_id" {
 }
 
 variable "private_dns_zone_ids" {
-  description = "Existing private DNS zone IDs keyed blob, dfs, vault."
+  description = "Existing private DNS zone IDs keyed blob, dfs. vault is no longer used (no team Key Vaults) and is accepted only so existing tfvars keep working."
   type = object({
     blob  = string
     dfs   = string
-    vault = string
+    vault = optional(string)
   })
 }
 
@@ -161,14 +161,56 @@ variable "krb5_conf" {
   default     = ""
 }
 
+variable "worker_node_pools" {
+  description = <<-EOT
+    Existing AKS node pools tasks may run on, keyed by pool name (node label
+    kubernetes.azure.com/agentpool). The first key in sort order is the default
+    for task pods and the default Celery queue. Tolerations are added to pods
+    that select the pool; celery_replicas is the size of that pool's shared
+    Celery worker Deployment (0 = no Celery on this pool). Never list the
+    system pool here.
+  EOT
+  type = map(object({
+    celery_replicas = optional(number, 0)
+    tolerations = optional(list(object({
+      key      = string
+      operator = optional(string, "Equal")
+      value    = optional(string)
+      effect   = optional(string)
+    })), [])
+  }))
+  default = {
+    workernodepool1 = { celery_replicas = 1 }
+    workernodepool2 = {}
+  }
+  validation {
+    condition     = length(var.worker_node_pools) > 0 && !contains(keys(var.worker_node_pools), "system")
+    error_message = "worker_node_pools needs at least one pool and must not include the system pool."
+  }
+}
+
+variable "core_node_pool" {
+  description = "Existing AKS node pool for the Airflow core (api-server, scheduler, dag-processors, triggerers, Redis)."
+  type        = string
+  default     = "workernodepool1"
+}
+
+variable "redis_image" {
+  description = "Redis image for the in-cluster Celery broker, pinned by digest."
+  type        = string
+  validation {
+    condition     = can(regex("@sha256:[a-f0-9]{64}$", var.redis_image))
+    error_message = "redis_image must be pinned by digest."
+  }
+}
+
 variable "smtp" {
   description = <<-EOT
     SMTP relay for email notifications (corporate relay or Azure Communication
     Services SMTP, smtp.azurecomm.net:587). No password here on purpose: task
     callbacks run in tenant pods, so a platform credential would be readable by
-    team code. If the relay needs auth, each team stores "smtp-username" and
-    "smtp-password" in its own Key Vault and the notifier reads them with the
-    tenant identity.
+    team code. If the relay needs auth, each team creates the Airflow
+    connection "{tenant}_smtp" (login/password) through its API user.
   EOT
   type = object({
     host       = string
@@ -180,7 +222,7 @@ variable "smtp" {
 }
 
 variable "component_resources" {
-  description = "Requests/limits per component."
+  description = "Requests/limits per component. worker = KubernetesExecutor task pods; celery_worker replicas come from worker_node_pools."
   type = map(object({
     replicas       = number
     cpu_request    = string
@@ -193,5 +235,7 @@ variable "component_resources" {
     dag_processor = { replicas = 1, cpu_request = "250m", memory_request = "512Mi", memory_limit = "1536Mi" }
     triggerer     = { replicas = 1, cpu_request = "100m", memory_request = "256Mi", memory_limit = "1Gi" }
     worker        = { replicas = 0, cpu_request = "250m", memory_request = "512Mi", memory_limit = "2Gi" }
+    celery_worker = { replicas = 0, cpu_request = "250m", memory_request = "1Gi", memory_limit = "2Gi" }
+    redis         = { replicas = 1, cpu_request = "100m", memory_request = "128Mi", memory_limit = "512Mi" }
   }
 }

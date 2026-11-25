@@ -25,14 +25,20 @@ def _context():
 
 @pytest.fixture
 def secrets(monkeypatch):
-    store: dict[tuple[str, str], str] = {}
+    """Fake team connections keyed by conn_id."""
+    store: dict[str, SimpleNamespace] = {}
     calls = []
 
-    def fake(tenant, name):
-        calls.append((tenant, name))
-        return store.get((tenant, name))
+    def fake_conn(conn_id):
+        calls.append(conn_id)
+        return store.get(conn_id)
 
-    monkeypatch.setattr(notifiers, "get_team_secret", fake)
+    def fake_secret(conn_id):
+        conn = fake_conn(conn_id)
+        return conn.password if conn else None
+
+    monkeypatch.setattr(notifiers, "get_connection", fake_conn)
+    monkeypatch.setattr(notifiers, "get_conn_secret", fake_secret)
     return SimpleNamespace(store=store, calls=calls)
 
 
@@ -62,7 +68,9 @@ def test_email_notifier_skipped_when_platform_has_no_smtp(monkeypatch, tmp_path)
 
 
 def test_teams_notifier_posts_adaptive_card_to_team_webhook(secrets, monkeypatch):
-    secrets.store[("mvis_dev", "mvis-teams-webhook")] = "https://example.webhook.office.com/hook"
+    secrets.store["mvis_dev_ms_teams_webhook"] = SimpleNamespace(
+        login=None, password="https://example.webhook.office.com/hook"
+    )
     posted = []
     monkeypatch.setattr(teams_webhook, "_post", lambda url, payload: posted.append((url, payload)))
 
@@ -113,12 +121,11 @@ def test_email_notifier_sends_through_relay(secrets, smtp_file, monkeypatch):
     send = [s for s in sent if s[0] == "send"][0]
     assert send[1] == "mvis-alerts@company.com" and send[2] == "airflow@corp"
     assert "mvis_dev_daily" in send[3]
-    assert not any(s[0] == "login" for s in sent)  # no creds in the team vault -> unauthenticated relay
+    assert not any(s[0] == "login" for s in sent)  # no {tenant}_smtp connection -> unauthenticated relay
 
 
-def test_email_notifier_logs_in_with_team_vault_credentials(secrets, smtp_file, monkeypatch):
-    secrets.store[("mvis_dev", "smtp-username")] = "acs-user"
-    secrets.store[("mvis_dev", "smtp-password")] = "pw"
+def test_email_notifier_logs_in_with_team_smtp_connection(secrets, smtp_file, monkeypatch):
+    secrets.store["mvis_dev_smtp"] = SimpleNamespace(login="acs-user", password="pw")
     logins = []
 
     class FakeSMTP:

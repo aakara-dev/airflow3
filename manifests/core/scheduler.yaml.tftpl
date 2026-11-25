@@ -1,5 +1,7 @@
-# HA scheduler (row-level locking on PostgreSQL). Runs one KubernetesExecutor
-# per tenant, each with that tenant's pod template and service account.
+# HA scheduler (row-level locking on PostgreSQL). Runs, per tenant, a
+# KubernetesExecutor (that tenant's pod template and service account) and a
+# CeleryExecutor publishing to the shared Redis broker. Team-scoped config does
+# not fall back to global values, so broker/result backend are set per team.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -27,6 +29,7 @@ spec:
         checksum/config: "${config_checksum}"
     spec:
       serviceAccountName: airflow-platform
+      nodeSelector: { "kubernetes.azure.com/agentpool": "${core_node_pool}" }
       securityContext:
         runAsNonRoot: true
         runAsUser: 50000
@@ -50,6 +53,16 @@ spec:
               valueFrom: { secretKeyRef: { name: airflow-platform-secrets, key: fernet_key } }
             - name: AIRFLOW__API_AUTH__JWT_SECRET
               valueFrom: { secretKeyRef: { name: airflow-platform-secrets, key: jwt_secret } }
+            - name: AIRFLOW__CELERY__BROKER_URL
+              valueFrom: { secretKeyRef: { name: airflow-platform-secrets, key: celery_broker_url } }
+            - name: AIRFLOW__CELERY__RESULT_BACKEND
+              valueFrom: { secretKeyRef: { name: airflow-platform-secrets, key: celery_result_url } }
+%{ for t in tenant_list ~}
+            - name: AIRFLOW__${upper(t)}___CELERY__BROKER_URL
+              valueFrom: { secretKeyRef: { name: airflow-platform-secrets, key: celery_broker_url } }
+            - name: AIRFLOW__${upper(t)}___CELERY__RESULT_BACKEND
+              valueFrom: { secretKeyRef: { name: airflow-platform-secrets, key: celery_result_url } }
+%{ endfor ~}
           livenessProbe:
             httpGet: { path: /health, port: health }
             initialDelaySeconds: 30

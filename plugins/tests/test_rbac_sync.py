@@ -83,3 +83,50 @@ def test_policy_access_control_becomes_per_dag_fab_permission(sm, parse):
     sm.sync_perm_for_dag(dag.dag_id, dag.access_control)
     assert ("can_read", "DAG:lion_dev_dag1") in _perms(sm, "lion_dev_user")
     assert ("can_read", "DAG:lion_dev_dag1") not in _perms(sm, "mvis_dev_user")
+
+
+# --- per-team API users ---------------------------------------------------------------
+
+
+def test_api_user_gets_only_connection_variable_pool_permissions(sm):
+    from enterprise_utils import rbac_sync
+
+    rbac_sync.sync_api_users(sm, {"lion": "pw1"})
+    assert _perms(sm, "lion_api") == rbac_sync.API_PERMISSIONS
+    user = sm.find_user(username="lion_api")
+    assert user.active and [r.name for r in user.roles] == ["lion_api"]
+
+
+def test_api_user_password_rotation_and_drift_are_reasserted(sm):
+    from werkzeug.security import check_password_hash
+
+    from enterprise_utils import rbac_sync
+
+    rbac_sync.sync_api_users(sm, {"lion": "pw1"})
+    user = sm.find_user(username="lion_api")
+    user.active = False
+    user.roles = [sm.find_role("Admin")]
+    sm.update_user(user)
+
+    rbac_sync.sync_api_users(sm, {"lion": "pw2"})
+    user = sm.find_user(username="lion_api")
+    assert user.active and [r.name for r in user.roles] == ["lion_api"]
+    assert check_password_hash(user.password, "pw2") and not check_password_hash(user.password, "pw1")
+
+
+def test_api_user_sync_refuses_bad_input(sm):
+    from enterprise_utils import rbac_sync, tenancy
+
+    with pytest.raises(tenancy.TenancyViolation):
+        rbac_sync.sync_api_users(sm, {"Lion_X": "pw"})
+    with pytest.raises(ValueError, match="empty"):
+        rbac_sync.sync_api_users(sm, {"lion": ""})
+
+
+def test_api_passwords_are_read_from_the_csi_mount(tmp_path):
+    from enterprise_utils import rbac_sync
+
+    (tmp_path / "api_password_lion").write_text("pw-lion\n")
+    assert rbac_sync.read_api_passwords({"lion"}, str(tmp_path)) == {"lion": "pw-lion"}
+    with pytest.raises(FileNotFoundError):
+        rbac_sync.read_api_passwords({"mvis"}, str(tmp_path))

@@ -57,3 +57,28 @@ spec:
       ports:
         - protocol: TCP
           port: 8793
+---
+# Celery broker: only the scheduler (publishes) and Celery workers (consume).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-redis
+  namespace: ${namespace}
+  labels:
+    app.kubernetes.io/part-of: bedrock3-airflow
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: redis
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: scheduler
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: celery-worker
+      ports:
+        - protocol: TCP
+          port: 6379

@@ -40,4 +40,4 @@ def test_require_owned_names_the_other_owner():
 def test_load_tenants_reads_runtime_metadata():
     tenants = tenancy.load_tenants()
     assert tenants["mvis_dev"].notifications["email_recipients"] == ["mvis-alerts@company.com"]
-    assert tenants["lion_dev"].team_vault_uri == "https://kvb3nlion01.vault.azure.net/"
+    assert tenants["mvis_dev"].notifications["ms_teams_webhook"] is True

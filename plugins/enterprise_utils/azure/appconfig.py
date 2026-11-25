@@ -1,7 +1,7 @@
 """Azure App Configuration reads, labelled per tenant by convention.
 
 Note: "App Configuration Data Reader" is store-wide, so labels separate tenants
-by convention only. Keep secrets in the team Key Vault, not here.
+by convention only. Keep secrets in Airflow connections (enterprise_utils.secrets), not here.
 """
 
 from __future__ import annotations

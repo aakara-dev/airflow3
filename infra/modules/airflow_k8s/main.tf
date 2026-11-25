@@ -11,15 +11,20 @@ module "render" {
   image                       = var.image
   entra                       = var.entra
   platform_identity_client_id = var.platform_identity_client_id
+  celery_identity_client_id   = var.celery_identity_client_id
   platform_key_vault_name     = var.platform_key_vault_name
   platform_secret_names       = var.platform_secret_names
+  api_password_secret_names   = var.api_password_secret_names
+  secrets_revision            = var.secrets_revision
   tenants                     = var.tenants
   storage                     = var.storage
   ingress                     = var.ingress
   smtp                        = var.smtp
   krb5_conf                   = var.krb5_conf
   component_resources         = var.component_resources
-  config_sync_schedule        = var.config_sync_schedule
+  worker_node_pools           = var.worker_node_pools
+  core_node_pool              = var.core_node_pool
+  redis_image                 = var.redis_image
 }
 
 resource "kubernetes_manifest" "namespace" {

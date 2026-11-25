@@ -60,23 +60,6 @@ module "identity" {
   tags                  = local.tags
 }
 
-module "team_keyvault" {
-  source = "./modules/team_keyvault"
-
-  stage_short                = local.stage_short
-  name_suffix                = var.name_suffix
-  resource_group_name        = var.resource_group_name
-  location                   = var.location
-  tenant_id                  = module.entra.tenant_id
-  teams                      = local.teams
-  team_group_object_ids      = module.entra.team_group_object_ids
-  tenant_principal_ids       = { for k, v in module.identity.tenants : k => v.principal_id }
-  platform_principal_id      = module.identity.platform.principal_id
-  private_endpoint_subnet_id = var.private_endpoint_subnet_id
-  vault_private_dns_zone_id  = var.private_dns_zone_ids.vault
-  tags                       = local.tags
-}
-
 module "airflow_k8s" {
   source = "./modules/airflow_k8s"
 
@@ -93,8 +76,11 @@ module "airflow_k8s" {
   }
 
   platform_identity_client_id = module.identity.platform.client_id
+  celery_identity_client_id   = module.identity.celery.client_id
   platform_key_vault_name     = data.azurerm_key_vault.platform.name
   platform_secret_names       = local.platform_secret_names
+  api_password_secret_names   = { for team, s in azurerm_key_vault_secret.api_password : team => s.name }
+  secrets_revision            = sha1(jsonencode({ for team, s in azurerm_key_vault_secret.api_password : team => s.version }))
   smtp                        = var.smtp
 
   tenants = {
@@ -103,19 +89,21 @@ module "airflow_k8s" {
       env                = t.env
       k8s_name           = t.k8s_name
       identity_client_id = module.identity.tenants[k].client_id
-      team_vault_uri     = module.team_keyvault.vault_uris[t.team]
       notifications      = t.notifications
     }
   }
 
   storage = {
-    dags_blob_endpoint    = module.storage.blob_endpoints["dags"]
-    logs_blob_endpoint    = module.storage.blob_endpoints["logs"]
-    dags_container        = module.storage.container_names["dags"]
-    team_config_container = module.storage.container_names["team_config"]
-    logs_container        = module.storage.container_names["logs"]
-    scratch_container     = module.storage.container_names["scratch"]
+    dags_blob_endpoint = module.storage.blob_endpoints["dags"]
+    logs_blob_endpoint = module.storage.blob_endpoints["logs"]
+    dags_container     = module.storage.container_names["dags"]
+    logs_container     = module.storage.container_names["logs"]
+    scratch_container  = module.storage.container_names["scratch"]
   }
+
+  worker_node_pools = var.worker_node_pools
+  core_node_pool    = var.core_node_pool
+  redis_image       = var.redis_image
 
   ingress = {
     hostname             = var.airflow_hostname
@@ -128,5 +116,5 @@ module "airflow_k8s" {
   component_resources = var.component_resources
 
   # Identities and role assignments must exist before pods try to use them.
-  depends_on = [module.identity, module.team_keyvault, module.postgres]
+  depends_on = [module.identity, module.postgres]
 }

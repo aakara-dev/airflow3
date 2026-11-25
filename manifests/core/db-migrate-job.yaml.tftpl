@@ -2,7 +2,8 @@
 # replaces the old one). Order matters:
 #   1. schema migrations (core + FAB)
 #   2. Airflow teams + default team pools from the bundle config
-#   3. FAB roles "{tenant}_user" with no global DAG/Variable/Connection/Pool access
+#   3. FAB roles "{tenant}_user" with no global DAG/Variable/Connection/Pool access,
+#      and per-team API users "{team}_api" (passwords from the CSI mount)
 #   4. consistency check of the multi-team setup
 apiVersion: batch/v1
 kind: Job
@@ -26,6 +27,7 @@ spec:
     spec:
       restartPolicy: Never
       serviceAccountName: airflow-platform
+      nodeSelector: { "kubernetes.azure.com/agentpool": "${core_node_pool}" }
       securityContext:
         runAsNonRoot: true
         runAsUser: 50000

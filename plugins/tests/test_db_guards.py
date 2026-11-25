@@ -61,3 +61,16 @@ def test_global_row_must_be_explicitly_global(session, make):
     session.rollback()
     session.add(make("global_proxy", None))
     session.flush()
+
+
+def test_variable_set_upsert_path_is_guarded(session):
+    """Variable.set (REST API path) bypasses flush; the statement hook still checks it."""
+    from airflow.models import Variable
+
+    from enterprise_utils.tenancy import TenancyViolation
+
+    Variable.set("lion_dev_upsert_ok", "v", team_name="lion_dev", session=session)
+    with pytest.raises(TenancyViolation, match="claims tenant 'lion_dev'"):
+        Variable.set("lion_dev_global", "v", session=session)
+    with pytest.raises(TenancyViolation, match="belongs to tenant 'mvis_dev'"):
+        Variable.set("mvis_dev_x", "v", team_name="lion_dev", session=session)

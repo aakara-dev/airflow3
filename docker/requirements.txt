@@ -3,6 +3,8 @@
 apache-airflow-providers-microsoft-azure==15.3.0
 apache-airflow-providers-fab==3.10.2
 apache-airflow-providers-cncf-kubernetes==10.25.0
+apache-airflow-providers-celery==3.26.0
+apache-airflow-providers-redis==4.7.1
 apache-airflow-providers-databricks==7.23.0
 apache-airflow-providers-ssh==7.0.1
 apache-airflow-providers-smtp==3.2.0

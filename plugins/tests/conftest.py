@@ -46,6 +46,7 @@ ENV = {
         ]
     ),
     "BEDROCK3_TENANTS_FILE": str(DATA / "tenants.json"),
+    "BEDROCK3_NODEPOOLS_FILE": str(DATA / "nodepools.json"),
 }
 os.environ.update(ENV)
 sys.path.insert(0, str(PLUGINS_DIR))

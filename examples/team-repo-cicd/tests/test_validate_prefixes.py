@@ -82,7 +82,19 @@ def test_config_must_not_contain_inline_passwords(tmp_path):
     f = tmp_path / "connections.yaml"
     f.write_text("lion_dev_pg:\n  conn_type: postgres\n  password: hunter2\n")
     errs = vp.check_config(f, "lion_dev")
-    assert len(errs) == 1 and "password_kv_secret" in errs[0]
+    assert len(errs) == 1 and "placeholder" in errs[0]
+
+
+def test_config_password_placeholder_is_allowed(tmp_path):
+    f = tmp_path / "connections.yaml"
+    f.write_text("lion_dev_pg:\n  conn_type: postgres\n  password: ${PG_PASSWORD}\n")
+    assert vp.check_config(f, "lion_dev") == []
+
+
+def test_pool_keys_must_be_prefixed(tmp_path):
+    f = tmp_path / "pools.yaml"
+    f.write_text("lion_dev_heavy:\n  slots: 2\nshared:\n  slots: 1\n")
+    assert len(vp.check_config(f, "lion_dev")) == 1
 
 
 def test_main_exit_code(tmp_path, capsys):

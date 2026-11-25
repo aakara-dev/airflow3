@@ -18,6 +18,7 @@ ENVS = ("dev", "uat", "intg", "prod")
 _TEAM = r"[a-z][a-z0-9]{1,14}"
 _ENV = "|".join(ENVS)
 TENANT_RE = re.compile(rf"^(?P<team>{_TEAM})_(?P<env>{_ENV})$")
+TEAM_RE = re.compile(rf"^{_TEAM}$")
 # Anything that *claims* a tenant: "<team>_<env>_..."
 CLAIM_RE = re.compile(rf"^(?P<tenant>{_TEAM}_(?:{_ENV}))_")
 
@@ -32,7 +33,6 @@ class TenancyViolation(ValueError):
 class Tenant:
     team: str
     env: str
-    team_vault_uri: str | None = None
     notifications: dict[str, Any] = field(default_factory=dict, compare=False, hash=False)
 
     @property
@@ -112,7 +112,6 @@ def load_tenants(path: str | None = None) -> dict[str, Tenant]:
         name: Tenant(
             team=v["team"],
             env=v["env"],
-            team_vault_uri=v.get("team_vault_uri"),
             notifications=v.get("notifications") or {},
         )
         for name, v in raw.items()

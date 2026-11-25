@@ -1,5 +1,6 @@
-# Applied to tenant lion_dev by the platform config-sync job (every 5 min).
-# Keys must start with "lion_dev_". Secrets: use kv_secret (team Key Vault).
+# Applied to tenant lion_dev by the team pipeline (job apply-config) through the
+# team's Airflow API user. Keys must start with "lion_dev_". Secrets: use a
+# ${CI_VARIABLE} placeholder, never a literal value.
 lion_dev_alert_threshold: "100"
 lion_dev_sales_settings:
   value: {"region": "emea", "currency": "EUR"}

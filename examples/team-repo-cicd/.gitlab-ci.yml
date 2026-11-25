@@ -6,12 +6,19 @@
 #
 # Azure auth: GitLab OIDC id_token exchanged for the team CI managed identity
 # (Terraform output team_ci.<team>.azure_client_id). That identity can write only
-# dags/{team}_{env}/ and team-config/{team}_{env}/ (Azure ABAC); it has no access
-# to Airflow itself or to other teams. No secrets are stored in CI.
+# dags/{team}_{env}/ (Azure ABAC) and read only this team's Airflow API password
+# in the platform Key Vault. No Azure credentials are stored in CI.
 #
-# Project CI/CD variables (per GitLab environment scope nonprod/* and prod/*):
-#   AZURE_CLIENT_ID, AZURE_TENANT_ID, DAGS_ACCOUNT    (non-secret, from terraform output team_ci)
+# Airflow config (variables, connections, pools): applied through the REST API
+# as the team's API user "{team}_api", which can touch only "{team}_{env}_*" ids.
+#
+# Project CI/CD variables (per GitLab environment scope nonprod/* and prod/*),
+# all from `terraform output team_ci` and non-secret:
+#   AZURE_CLIENT_ID, AZURE_TENANT_ID, DAGS_ACCOUNT
+#   AIRFLOW_API_URL, AIRFLOW_API_PASSWORD_VAULT, AIRFLOW_API_PASSWORD_SECRET
 #   PLATFORM_IMAGE  e.g. <acr>.azurecr.io/bedrock3-airflow:3.4.0-<rev>@sha256:<digest>
+# Secrets referenced as ${NAME} in config/<env>/*.yaml: masked + protected
+# variables scoped to the matching environment (e.g. ORACLE_DWH_PASSWORD).
 
 variables:
   TEAM: lion
@@ -30,6 +37,8 @@ prefix-check:
   <<: *envs
   script:
     - python scripts/validate_prefixes.py --tenant "${TEAM}_${ENV}" --dags dags --config "config/${ENV}"
+    # Same parser/validator the deploy uses; no secrets or network needed.
+    - python -m enterprise_utils.config_apply --tenant "${TEAM}_${ENV}" --config "config/${ENV}" --dry-run
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH == "develop" || $CI_COMMIT_BRANCH == "main"
@@ -44,7 +53,24 @@ import-check:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH == "develop" || $CI_COMMIT_BRANCH == "main"
 
-.deploy:
+# Config first, so connections/variables exist before new DAG code that uses them.
+.apply-config:
+  stage: deploy
+  image: $PLATFORM_IMAGE
+  id_tokens:
+    AZURE_ID_TOKEN:
+      aud: api://AzureADTokenExchange
+  script:
+    # azure-identity picks this up (WorkloadIdentityCredential) to read the API password.
+    - echo "$AZURE_ID_TOKEN" > "$CI_PROJECT_DIR/.azure-token"
+    - export AZURE_FEDERATED_TOKEN_FILE="$CI_PROJECT_DIR/.azure-token"
+    - python -m enterprise_utils.config_apply --tenant "${TEAM}_${ENV}" --config "config/${ENV}"
+  after_script:
+    - rm -f "$CI_PROJECT_DIR/.azure-token"
+  needs: [prefix-check, import-check]
+  resource_group: deploy-$ENV
+
+.deploy-dags:
   stage: deploy
   image: $AZ_IMAGE
   id_tokens:
@@ -55,35 +81,56 @@ import-check:
   script:
     - az login --service-principal --username "$AZURE_CLIENT_ID" --tenant "$AZURE_TENANT_ID"
         --federated-token "$AZURE_ID_TOKEN" --allow-no-subscriptions --output none
-    # DAGs: mirror dags/ into the tenant prefix; the dag-processor refreshes every 60 s.
+    # DAGs and libs: mirror dags/ into the tenant folder; the dag-processor refreshes every 60 s.
     - az storage blob sync --auth-mode login --account-name "$DAGS_ACCOUNT"
         --container dags --source dags --destination "${TENANT}" --delete-destination true
-    # Declarative Variables/Connections: applied by the platform config-sync job (5 min).
-    - az storage blob upload-batch --auth-mode login --account-name "$DAGS_ACCOUNT"
-        --destination team-config --destination-path "${TENANT}" --source "config/${ENV}"
-        --pattern "*.yaml" --overwrite
-  needs: [prefix-check, import-check]
   resource_group: deploy-$ENV
 
-deploy:dev:
-  extends: .deploy
+config:dev:
+  extends: .apply-config
   variables: { ENV: dev }
   environment: { name: nonprod/dev }
   rules:
     - if: $CI_COMMIT_BRANCH == "develop"
 
-deploy:uat:
-  extends: .deploy
+dags:dev:
+  extends: .deploy-dags
+  variables: { ENV: dev }
+  environment: { name: nonprod/dev }
+  needs: ["config:dev"]
+  rules:
+    - if: $CI_COMMIT_BRANCH == "develop"
+
+config:uat:
+  extends: .apply-config
   variables: { ENV: uat }
   environment: { name: nonprod/uat }
   rules:
     - if: $CI_COMMIT_BRANCH == "develop"
       when: manual
+      allow_failure: false   # blocking, so the dags job waits for it instead of running first
 
-deploy:prod:
-  extends: .deploy
+dags:uat:
+  extends: .deploy-dags
+  variables: { ENV: uat }
+  environment: { name: nonprod/uat }
+  needs: ["config:uat"]
+  rules:
+    - if: $CI_COMMIT_BRANCH == "develop"
+
+config:prod:
+  extends: .apply-config
   variables: { ENV: prod }
   environment: { name: prod/prod }
   rules:
     - if: $CI_COMMIT_BRANCH == "main"
       when: manual
+      allow_failure: false   # blocking, so the dags job waits for it instead of running first
+
+dags:prod:
+  extends: .deploy-dags
+  variables: { ENV: prod }
+  environment: { name: prod/prod }
+  needs: ["config:prod"]
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"

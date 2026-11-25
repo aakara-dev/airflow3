@@ -16,8 +16,8 @@ locals {
       envs   = distinct(t.envs)
       repo   = t.repo
       notifications = {
-        ms_teams_webhook_kv_secret = try(t.notifications.ms_teams_webhook_kv_secret, null)
-        email_recipients           = try(t.notifications.email_recipients, [])
+        ms_teams_webhook = try(t.notifications.ms_teams_webhook, false)
+        email_recipients = try(t.notifications.email_recipients, [])
       }
     }
   }

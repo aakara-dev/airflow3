@@ -12,6 +12,7 @@ import os
 
 import pendulum
 from airflow.sdk import DAG, Asset, task
+from enterprise_utils import nodepools
 from enterprise_utils.azure import storage
 
 TENANT = os.environ.get("BEDROCK3_TENANT", "lion_dev")
@@ -25,12 +26,18 @@ with DAG(
     tags=["example"],
 ):
 
-    @task(outlets=[SALES_RAW])
+    # Light bookkeeping: shared Celery workers, no pod start-up cost.
+    @task(executor="CeleryExecutor", queue=nodepools.celery("workernodepool1"))
+    def start() -> None:
+        print("starting sales ingest")
+
+    # Data work: KubernetesExecutor (default) on the bigger node pool, team identity.
+    @task(outlets=[SALES_RAW], executor_config=nodepools.k8s("workernodepool2"))
     def extract(ds: str | None = None) -> str:
-        # Scratch space is confined to "{tenant}/" by Azure ABAC; the helper builds the name.
+        # Scratch space is confined to the team's folders by Azure ABAC; the helper builds the name.
         return storage.upload_scratch(f"sales/{ds}/raw.csv", b"id,amount\n1,10\n")
 
-    extract()
+    start() >> extract()
 
 
 with DAG(

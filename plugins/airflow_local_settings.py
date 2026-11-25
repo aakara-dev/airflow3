@@ -10,6 +10,9 @@ Rules
     (or the team default pool Airflow assigns).
   * DAG-level FAB permissions go to the "{tenant}_user" role only.
   * executor_config may not swap the pod identity; pod_mutation_hook re-asserts it.
+  * node selection: executor_config may target only a worker node pool
+    (enterprise_utils.nodepools), and the Celery queue must name one;
+    pod_mutation_hook resets anything else to the default worker pool.
 
 Runtime isolation does not rest on these checks alone: in multi-team mode the
 Execution API scopes Variables/Connections to the task's team, and each tenant
@@ -23,7 +26,7 @@ from typing import Any
 
 from airflow.exceptions import AirflowClusterPolicyViolation
 
-from enterprise_utils import guards, tenancy
+from enterprise_utils import guards, nodepools, tenancy
 
 guards.register()
 
@@ -115,6 +118,34 @@ def task_policy(task) -> None:
             raise _violation(f"task {task.task_id!r}: executor_config may not change the service account")
         if any(getattr(v, "host_path", None) for v in spec.volumes or ()):
             raise _violation(f"task {task.task_id!r}: hostPath volumes are not allowed")
+        _check_node_selection(task, spec)
+
+    queue = getattr(task, "queue", None)
+    if nodepools.worker_pools() and queue and queue != "default":
+        try:
+            nodepools.celery(queue)
+        except nodepools.NodePoolError as exc:
+            raise _violation(f"task {task.task_id!r}: queue: {exc}") from None
+
+
+def _check_node_selection(task, spec) -> None:
+    if not nodepools.worker_pools():
+        return
+    selector = dict(spec.node_selector or {})
+    if set(selector) - {nodepools.AGENTPOOL_LABEL}:
+        raise _violation(
+            f"task {task.task_id!r}: nodeSelector may only use {nodepools.AGENTPOOL_LABEL!r} "
+            "(use enterprise_utils.nodepools.k8s)"
+        )
+    if nodepools.AGENTPOOL_LABEL in selector:
+        try:
+            nodepools.require_pool(selector[nodepools.AGENTPOOL_LABEL])
+        except nodepools.NodePoolError as exc:
+            raise _violation(f"task {task.task_id!r}: {exc}") from None
+    if getattr(getattr(spec, "affinity", None), "node_affinity", None) is not None:
+        raise _violation(
+            f"task {task.task_id!r}: nodeAffinity is not allowed (use enterprise_utils.nodepools.k8s)"
+        )
 
 
 def pod_mutation_hook(pod) -> None:
@@ -139,3 +170,24 @@ def pod_mutation_hook(pod) -> None:
         if c.security_context is not None:
             c.security_context.privileged = False
             c.security_context.allow_privilege_escalation = False
+    _pin_worker_pool(pod)
+
+
+def _pin_worker_pool(pod) -> None:
+    """Keep task pods on a worker pool whatever the executor_config said."""
+    if not nodepools.worker_pools():
+        return
+    pool = (pod.spec.node_selector or {}).get(nodepools.AGENTPOOL_LABEL)
+    if pool not in nodepools.worker_pools():
+        pool = nodepools.default_pool()
+    pod.spec.node_selector = {nodepools.AGENTPOOL_LABEL: pool}
+    if pod.spec.affinity is not None:
+        pod.spec.affinity.node_affinity = None
+    allowed = nodepools.tolerations(pool)
+    pod.spec.tolerations = [t for t in pod.spec.tolerations or () if _toleration_dict(t) in allowed] or None
+
+
+def _toleration_dict(t) -> dict:
+    get = t.get if isinstance(t, dict) else lambda k: getattr(t, k, None)
+    keys = ("key", "operator", "value", "effect")
+    return {k: get(k) for k in keys if get(k) is not None}

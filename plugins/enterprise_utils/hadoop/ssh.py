@@ -2,7 +2,7 @@
 
 Two modes:
   * GSSAPI (default): run inside ``kerberos_ticket(...)``; no key material.
-  * private key: key text stored in the team Key Vault, never on disk.
+  * private key: key text in the password of a tenant connection, never on disk.
 
 Host keys are checked against the system known_hosts; unknown hosts are rejected.
 """
@@ -14,7 +14,7 @@ import io
 import paramiko
 
 from enterprise_utils import tenancy
-from enterprise_utils.azure.keyvault import get_team_secret
+from enterprise_utils.secrets import get_conn_secret
 
 
 def _load_private_key(text: str):
@@ -31,7 +31,7 @@ def edge_node_client(
     username: str,
     tenant: str | None = None,
     port: int = 22,
-    private_key_kv_secret: str | None = None,
+    private_key_conn_id: str | None = None,
     timeout: float = 30,
 ):
     client = paramiko.SSHClient()
@@ -45,11 +45,12 @@ def edge_node_client(
         "allow_agent": False,
         "look_for_keys": False,
     }
-    if private_key_kv_secret:
+    if private_key_conn_id:
         tenant = tenant or tenancy.current_tenant().name
-        key_text = get_team_secret(tenant, private_key_kv_secret)
+        tenancy.require_owned(private_key_conn_id, tenant, "conn_id")
+        key_text = get_conn_secret(private_key_conn_id)
         if not key_text:
-            raise LookupError(f"SSH key secret {private_key_kv_secret!r} not found for {tenant!r}")
+            raise LookupError(f"SSH key connection {private_key_conn_id!r} not found or has no password")
         client.connect(pkey=_load_private_key(key_text), gss_auth=False, **kwargs)
     else:
         client.connect(gss_auth=True, gss_kex=True, gss_deleg_creds=False, **kwargs)

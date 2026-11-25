@@ -1,0 +1,4 @@
+# Optional team pools (prefixed). The default pool default_pool_lion_dev always exists.
+lion_dev_dwh:
+  slots: 4
+  description: Limits concurrent queries against the DWH

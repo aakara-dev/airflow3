@@ -14,7 +14,7 @@ import json
 import os
 from typing import Any
 
-from enterprise_utils.azure.keyvault import get_team_secret  # noqa: F401  (patched in tests)
+from enterprise_utils.secrets import get_conn_secret, get_connection  # noqa: F401  (patched in tests)
 
 DEFAULT_SMTP_FILE = "/opt/airflow/platform/smtp.json"
 
@@ -51,7 +51,7 @@ def tenant_failure_notifiers(tenant) -> list:
 
     cfg = tenant.notifications or {}
     out: list = []
-    if cfg.get("ms_teams_webhook_kv_secret"):
+    if cfg.get("ms_teams_webhook"):
         out.append(MsTeamsNotifier(tenant=tenant.name))
     if cfg.get("email_recipients") and smtp_settings():
         out.append(TenantEmailNotifier(tenant=tenant.name))

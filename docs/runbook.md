@@ -23,7 +23,8 @@ export NS=airflow-nonprod             # or airflow-prod
 | One team's DAGs not updating / missing | that tenant's dag-processor or bundle access | §4 |
 | Tasks stuck `queued`, pods `Pending`/`ImagePullBackOff`/403 to storage | worker pod identity or capacity | §5 |
 | Pods `CreateContainerConfigError` mentioning `airflow-platform-secrets` | Key Vault CSI sync | §6 |
-| Team variables/connections not appearing | config-sync job | §7 |
+| Team variables/connections not appearing | team `config:<env>` job / API user | §7 |
+| Celery tasks stuck `queued` | Redis or Celery workers | §9 |
 | `terraform apply` migrate Job timed out | DB migration failure | §8 |
 
 ## 1. api-server down
@@ -131,7 +132,8 @@ kubectl -n $NS describe pod <pod> | sed -n '/Events/,$p'
 ```
 - `Pending` with an `Insufficient cpu/memory` event: the cluster needs capacity. Escalate to Cloud Platform.
 - `serviceaccount "airflow-<t>" not found`: the tenant was added to `teams.yaml` but the stage was not applied.
-- 403 to storage or Key Vault from task code: the tenant identity lacks the role (§4), or the task touches another team's resources, which is by design.
+- `Pending` with `didn't match Pod's node affinity/selector`: the requested worker pool does not exist or is full; check `worker_node_pools` against `az aks nodepool list`.
+- 403 to storage from task code: the team identity lacks the role (§4), or the task touches another team's resources, which is by design.
 
 ### Remediate
 Apply the stage from the pipeline. Never edit the pod templates by hand. Terraform will revert the change.
@@ -153,17 +155,23 @@ If mounts fail with 403, the platform identity `id-b3-<stage>-platform` lacks `K
 
 ## 7. Team Variables/Connections not appearing
 
+Teams apply config themselves: the `config:<env>` job in their repo runs `enterprise_utils.config_apply` as `<team>_api`.
+
 ### Diagnose
-```bash
-kubectl -n $NS get jobs -l app.kubernetes.io/component=config-sync --sort-by=.metadata.creationTimestamp | tail -3
-kubectl -n $NS logs job/<latest config-sync job>
-```
-Expect: `tenant lion_dev: applied=N pruned=M errors=0`. Errors name the offending key, for example an unprefixed key or a missing `password_kv_secret` in the team vault. Those are team fixes.
+Ask for the job log. Expect: `tenant lion_dev: applied=N pruned=M errors=0`.
+- `key ... must start with 'lion_dev_'` / `CI variable 'X' is not set`: team fix.
+- `401` on `/auth/token`: the user or password is out of sync. Check the user exists:
+  ```bash
+  kubectl -n $NS exec deploy/airflow-scheduler -- airflow users list | grep _api
+  ```
+- `403`: the id or `team_name` is not one of the team's tenants (by design), or the user lost its role.
+- `secret ... not found` / Key Vault 403: the team CI identity lacks `Key Vault Secrets User` on `airflow-<stage>-<team>-api-password`, or the runner cannot reach the vault.
 
 ### Remediate
-Run it now instead of waiting up to 5 minutes:
+API users and passwords are re-asserted by the migrate Job on every apply that changes the image, tenants or a password version. To re-run it, delete the last migrate Job and re-run the pipeline `apply` (§8). To rotate a team's password:
 ```bash
-kubectl -n $NS create job --from=cronjob/airflow-config-sync config-sync-manual-$(date +%s)
+terraform -chdir=infra apply -replace='random_password.api_password["lion"]' -var-file=stages/<stage>.tfvars
+# via the pipeline in practice; the new secret version re-runs the migrate Job
 ```
 
 ## 8. Migrate Job failed during apply
@@ -173,16 +181,36 @@ kubectl -n $NS create job --from=cronjob/airflow-config-sync config-sync-manual-
 kubectl -n $NS get jobs -l app.kubernetes.io/component=migrate
 kubectl -n $NS logs job/<airflow-migrate-xxxxxxxxxx>
 ```
-The Job runs `db migrate`, `fab-db migrate`, `sync-perm`, `teams sync`, `rbac_sync` and `teams verify`, in that order. The last line printed names the failing step.
+The Job runs `db migrate`, `fab-db migrate`, `sync-perm`, `teams sync`, `rbac_sync` (tenant roles and `<team>_api` users) and `teams verify`, in that order. `FileNotFoundError: /mnt/secrets/api_password_<team>` means the API password secret is missing from the platform vault or the SecretProviderClass. The last line printed names the failing step.
 
 ### Remediate
-Fix the cause, then re-run the pipeline `apply`. The Job name is derived from the image and tenant set, so an unchanged input reuses it. To force a re-run, delete the failed Job first (blast radius: none; it is a one-shot Job):
+Fix the cause, then re-run the pipeline `apply`. The Job name is derived from the image, tenant set and API password versions, so an unchanged input reuses it. To force a re-run, delete the failed Job first (blast radius: none; it is a one-shot Job):
 ```bash
 kubectl -n $NS delete job <airflow-migrate-xxxxxxxxxx>
 ```
 
 ### Rollback
 Airflow schema migrations are forward-only. Restore the metadata DB from Flexible Server point-in-time restore, then re-apply the previous image. Escalate before doing this.
+
+## 9. Celery tasks stuck queued
+
+### Diagnose
+```bash
+kubectl -n $NS get statefulset airflow-redis
+kubectl -n $NS get deploy -l app.kubernetes.io/component=celery-worker
+kubectl -n $NS logs deploy/airflow-celery-worker-<pool> --tail=100
+kubectl -n $NS logs deploy/airflow-scheduler --tail=200 | grep -i celery
+```
+- Redis `0/1` with `CreateContainerConfigError`: `airflow-platform-secrets` is missing (§6).
+- No worker Deployment for the task's queue: the pool has `celery_replicas = 0` in `worker_node_pools`, or the queue is not a pool name.
+- Worker up but nothing consumed: check the queue the task uses (`queue=`) against the worker's `--queues`. Tasks default to the first worker pool.
+
+### Remediate
+```bash
+kubectl -n $NS rollout restart statefulset/airflow-redis              # loses queued messages; they retry after task_queued_timeout
+kubectl -n $NS rollout restart deploy/airflow-celery-worker-<pool>    # warm shutdown, up to 10 min grace
+```
+To add capacity, raise `celery_replicas` for the pool and apply.
 
 ## Escalate when
 - The metadata DB is unreachable from the cluster (§3) for more than 15 minutes: Cloud Platform on-call.

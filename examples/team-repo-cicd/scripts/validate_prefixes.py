@@ -3,8 +3,9 @@
 
   python scripts/validate_prefixes.py --tenant lion_dev --dags dags --config config/dev
 
-The platform enforces the same rules again at parse time (cluster policies) and
-at write time (config-sync, DB guard); this gives the team fast feedback in CI.
+The platform enforces the same rules again at parse time (cluster policies),
+in the api-server (the team API user may only touch its own prefixes) and at
+write time (DB guard); this gives the team fast feedback in CI.
 
 Checks
   * dag_id literals must not claim another tenant (unprefixed ids are fine: the
@@ -12,7 +13,8 @@ Checks
   * *conn_id=, pool=, Variable.get, Connection.get, BaseHook.get_connection
     literals must start with "{tenant}_" (pool may be "default_pool_{tenant}")
   * Jinja references {{ var.value.X }}, {{ var.json.X }}, {{ conn.X }} likewise
-  * config YAML keys must be prefixed; connection passwords only via password_kv_secret
+  * config YAML keys (variables, connections, pools) must be prefixed;
+    connection passwords only as ${CI_VARIABLE} placeholders, never inline
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ import yaml
 ENVS = ("dev", "uat", "intg", "prod")
 TENANT_RE = re.compile(rf"^[a-z][a-z0-9]{{1,14}}_(?:{'|'.join(ENVS)})$")
 CLAIM_RE = re.compile(rf"^([a-z][a-z0-9]{{1,14}}_(?:{'|'.join(ENVS)}))_")
+PLACEHOLDER_RE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
 TEMPLATE_REFS = (
     ("variable", re.compile(r"\bvar\.(?:value|json)\.(?:get\(\s*['\"])?([A-Za-z_][A-Za-z0-9_]*)")),
     ("connection", re.compile(r"\bconn\.(?:get\(\s*['\"])?([A-Za-z_][A-Za-z0-9_]*)")),
@@ -111,8 +114,12 @@ def check_config(path: Path, tenant: str) -> list[str]:
     for key, spec in data.items():
         if not _owned(str(key), tenant):
             errors.append(f"{path}: key {key!r} must start with '{tenant}_'")
-        if isinstance(spec, dict) and "password" in spec:
-            errors.append(f"{path}: {key!r} has an inline password; use password_kv_secret (team Key Vault)")
+        password = spec.get("password") if isinstance(spec, dict) else None
+        if password is not None and not PLACEHOLDER_RE.fullmatch(str(password)):
+            errors.append(
+                f"{path}: {key!r} has an inline password; use a ${{CI_VARIABLE}} placeholder "
+                "(masked, protected GitLab CI variable)"
+            )
     return errors
 
 
@@ -120,7 +127,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--tenant", required=True, help="{team}_{env}, e.g. lion_dev")
     ap.add_argument("--dags", type=Path, default=Path("dags"))
-    ap.add_argument("--config", type=Path, help="directory with variables.yaml / connections.yaml")
+    ap.add_argument("--config", type=Path, help="directory with variables/connections/pools.yaml")
     args = ap.parse_args(argv)
 
     if not TENANT_RE.match(args.tenant):
@@ -134,7 +141,7 @@ def main(argv: list[str] | None = None) -> int:
         except SyntaxError as exc:
             errors.append(f"{f}:{exc.lineno}: syntax error: {exc.msg}")
     if args.config:
-        for name in ("variables.yaml", "connections.yaml"):
+        for name in ("variables.yaml", "connections.yaml", "pools.yaml"):
             if (args.config / name).exists():
                 errors += check_config(args.config / name, args.tenant)
 

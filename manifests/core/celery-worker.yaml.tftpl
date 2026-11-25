@@ -1,0 +1,93 @@
+%{ for pool, replicas in celery_pools ~}
+---
+# Shared Celery workers on node pool ${pool}: run light tasks (executor="CeleryExecutor",
+# queue="${pool}") of every team. Started without --team, on the global Celery
+# config, so one worker consumes the queue all team executors publish to.
+# Runs as the celery identity (read all DAG prefixes, write all logs, no scratch)
+# and holds no metadata-DB credentials or Fernet key: tasks talk to the
+# Execution API with their own task-scoped token, which keeps Variable/Connection
+# access scoped to the task's team.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: airflow-celery-worker-${pool}
+  namespace: ${namespace}
+  labels:
+    app.kubernetes.io/name: airflow
+    app.kubernetes.io/component: celery-worker
+    app.kubernetes.io/part-of: bedrock3-airflow
+    bedrock3/node-pool: ${pool}
+spec:
+  replicas: ${replicas}
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: celery-worker
+      bedrock3/node-pool: ${pool}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: airflow
+        app.kubernetes.io/component: celery-worker
+        app.kubernetes.io/part-of: bedrock3-airflow
+        bedrock3/node-pool: ${pool}
+        azure.workload.identity/use: "true"
+      annotations:
+        checksum/config: "${config_checksum}"
+    spec:
+      serviceAccountName: airflow-celery
+      automountServiceAccountToken: false
+      nodeSelector: { "kubernetes.azure.com/agentpool": "${pool}" }
+%{ if length(pool_tolerations[pool]) > 0 ~}
+      tolerations: ${jsonencode(pool_tolerations[pool])}
+%{ endif ~}
+      # Let running tasks finish (Celery warm shutdown) before the pod is killed.
+      terminationGracePeriodSeconds: 600
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 50000
+        runAsGroup: 0
+        fsGroup: 0
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: worker
+          image: ${image}
+          args: ["celery", "worker", "--queues", "${pool}"]
+          ports:
+            - { name: log-server, containerPort: 8793 }
+          envFrom:
+            - configMapRef: { name: airflow-env }
+          env:
+            - name: AIRFLOW__CELERY__BROKER_URL
+              valueFrom: { secretKeyRef: { name: airflow-platform-secrets, key: celery_broker_url } }
+            - name: AIRFLOW__CELERY__RESULT_BACKEND
+              valueFrom: { secretKeyRef: { name: airflow-platform-secrets, key: celery_result_url } }
+          livenessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - celery --app airflow.providers.celery.executors.celery_executor.app inspect ping -d "celery@$HOSTNAME" --timeout 20
+            initialDelaySeconds: 60
+            periodSeconds: 60
+            timeoutSeconds: 30
+            failureThreshold: 5
+          resources:
+            requests: { cpu: "${res.celery_worker.cpu_request}", memory: "${res.celery_worker.memory_request}" }
+            limits: { memory: "${res.celery_worker.memory_limit}" }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            - { name: logs, mountPath: /opt/airflow/logs }
+            - { name: bundles, mountPath: /opt/airflow/bundles }
+            - { name: platform-files, mountPath: /opt/airflow/platform, readOnly: true }
+      volumes:
+        - { name: tmp, emptyDir: {} }
+        - { name: logs, emptyDir: {} }
+        - { name: bundles, emptyDir: {} }
+        - name: platform-files
+          configMap: { name: airflow-files }
+%{ endfor ~}

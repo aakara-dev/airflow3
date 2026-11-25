@@ -1,8 +1,8 @@
 """Email notifier over the platform SMTP relay (corporate relay or Azure
 Communication Services SMTP). Recipients come from the team's
-``notifications.email_recipients``. If the relay needs auth, the team stores
-``smtp-username`` / ``smtp-password`` in its own vault; no platform credential
-is ever exposed to tenant pods.
+``notifications.email_recipients``. If the relay needs auth, the team creates
+the connection ``{tenant}_smtp`` (login/password) through its API user; no
+platform credential is ever exposed to tenant pods.
 """
 
 from __future__ import annotations
@@ -51,8 +51,9 @@ class TenantEmailNotifier(BaseNotifier):
             + "\n\nThis message was sent by the Bedrock3 platform."
         )
 
-        user = notifiers.get_team_secret(tenant.name, "smtp-username")
-        password = notifiers.get_team_secret(tenant.name, "smtp-password") if user else None
+        creds = notifiers.get_connection(f"{tenant.name}_smtp")
+        user = getattr(creds, "login", None)
+        password = getattr(creds, "password", None) if user else None
         with smtplib.SMTP(smtp["host"], int(smtp["port"]), timeout=30) as client:
             if smtp.get("starttls"):
                 client.starttls()

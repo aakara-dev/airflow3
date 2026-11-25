@@ -1,26 +1,21 @@
 locals {
   accounts = {
-    # ADLS Gen2 (HNS): real directories for team CI uploads (az storage fs
-    # directory upload) and atomic directory ops. Airflow reads it through the
-    # blob endpoint (WasbDagBundle), team CI through dfs, so both PEs exist.
     dags = {
-      name    = "stb3${var.stage_short}dags${var.name_suffix}"
+      name    = "azst${var.stage_short}bedrock3dags${var.name_suffix}"
       hns     = true
       pe_subs = ["blob", "dfs"]
     }
-    # Plain blob: remote task logs (wasb) and short-lived scratch space.
     logs = {
-      name    = "stb3${var.stage_short}logs${var.name_suffix}"
+      name    = "azst${var.stage_short}bedrock3logs${var.name_suffix}"
       hns     = false
       pe_subs = ["blob"]
     }
   }
 
   containers = {
-    dags        = { account = "dags", name = "dags" }
-    team_config = { account = "dags", name = "team-config" }
-    logs        = { account = "logs", name = "logs" }
-    scratch     = { account = "logs", name = "scratch" }
+    dags = { account = "dags", name = "dags" }
+    logs = { account = "logs", name = "logs" }
+    scratch = { account = "logs", name = "scratch" }
   }
 
   private_endpoints = merge([
@@ -153,18 +148,6 @@ resource "azurerm_storage_blob" "dags_marker" {
   type                 = "Block"
   content_type         = "text/plain"
   source_content       = "# Managed by the Bedrock3 platform. Patterns listed here are ignored by the DAG parser.\n"
-
-  depends_on = [azurerm_private_endpoint.this, azurerm_role_assignment.terraform_blob_contributor]
-}
-
-resource "azurerm_storage_blob" "config_marker" {
-  for_each = var.tenants
-
-  name                 = "${each.key}/README.md"
-  storage_container_id = azurerm_storage_container.this["team_config"].id
-  type                 = "Block"
-  content_type         = "text/markdown"
-  source_content       = "Declarative variables.yaml / connections.yaml for tenant ${each.key}, written by the team CI and applied by the platform config-sync job.\n"
 
   depends_on = [azurerm_private_endpoint.this, azurerm_role_assignment.terraform_blob_contributor]
 }
